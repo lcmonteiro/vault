@@ -1,7 +1,7 @@
 // The vault: entries sealed, split in one share per host, and read back from any `needed`.
 import { concat, u32 } from './bytes.js';
 import { Keys, newSalt, seal, unseal } from './crypto.js';
-import { combinations, fileBytes, parseFile, split } from './shares.js';
+import { combinations, fileBytes, join, parseFile, split } from './shares.js';
 import { nameOf, serverOf } from './hosts.js';
 
 export class VaultError extends Error {
@@ -94,7 +94,7 @@ export class Vault {
     for (const group of combinations([...s.shares.values()], s.needed)) {
       if (++tries > MAX_GROUPS) break;
       try {
-        const data = this.codec.decode(group.map(x => x.frame), this.stamp, s.needed);
+        const data = join(this.codec, group, this.stamp);
         const { value, salt } = await unseal(data, this.keys, bound(s.revision, s.needed, s.total));
         return { ...s, entries: value.entries, salt };
       } catch { /* next group */ }
@@ -108,7 +108,8 @@ export class Vault {
       const slot = revision ? slots.find(s => s.revision === revision) : slots[0];
       return [config.id, error ? { ok: false, message: error.message }
         : { ok: !!slot, message: slot ? (revision ? 'up to date' : 'answered') : slots.length ? 'older share' : 'no share yet', size,
-            revision: slots[0]?.revision, index: slots[0]?.share.index, peek: slots[0]?.share.frame.slice(0, 96) }];
+            revision: slots[0]?.revision, index: slots[0]?.share.index, frames: slots[0]?.share.frames.length,
+            pieces: slots[0]?.share.pieces, peek: slots[0]?.share.frames[0].slice(0, 96) }];
     }));
   }
 

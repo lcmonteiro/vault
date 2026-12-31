@@ -4,6 +4,7 @@ import { Codec } from './codec.js';
 import { createStamp } from './crypto.js';
 import { field, h, reveal } from './dom.js';
 import { DEFAULT_PATH, nameOf, normalize, openHost, PROVIDERS, serverOf } from './hosts.js';
+import { framesPerShare, PIECES } from './shares.js';
 import { Store } from './store.js';
 import { minNeeded, problem, Vault } from './vault.js';
 
@@ -127,7 +128,7 @@ function setup(fresh) {
     h('section', {}, h('h2', {}, 'Repositories'),
       h('p', {}, fresh ? 'Use private repositories on different providers. Three, with any two opening the vault, survives losing one.' : 'Add every repository this vault uses.'), hosts.node),
     h('section', {}, h('h2', {}, 'Stamp'),
-      h('p', {}, fresh ? 'A random file that shapes the shares. Without it nothing opens, on any device, so keep a copy.' : 'The stamp file saved when the vault was created.'), stampBox, stampNote),
+      h('p', {}, fresh ? 'One random file, the same for all your devices. Without it nothing opens, so keep a copy.' : 'The stamp file saved when the vault was created.'), stampBox, stampNote),
     h('section', {}, h('h2', {}, 'Passphrase'), first, again),
   ], fresh ? 'Create the vault' : 'Open the vault', async () => {
     const pass = first.input.value;
@@ -246,7 +247,7 @@ function home(failure) {
         installPrompt && h('button', { async onclick() { const p = installPrompt; installPrompt = null; await p.prompt(); home(failure); } }, 'Install'),
         h('button', { onclick: settings }, 'Settings'), h('button', { onclick: lock }, 'Lock'))),
       h('div', { class: 'envelopes' }, vault.configs.map(envelope)),
-      h('p', { class: 'rule' }, current ? `Any ${current.needed} of these ${current.total} open the vault. No provider holds ${current.needed}.` : 'The vault is not open.')),
+      h('p', { class: 'rule' }, current ? `Any ${current.needed} of these ${current.total} open the vault. Each holds ${framesPerShare(current.needed)} frames of the ${PIECES} needed.` : 'The vault is not open.')),
     demo?.panel?.(reload),
     h('main', { class: 'list' }, notice,
       h('div', { class: 'tools' },
@@ -278,10 +279,10 @@ function envelope(config) {
 
 function peek(config, s) {
   const rows = [['Repository', config.repo], ['File', config.path],
-    ...(s.index ? [['Share', `${s.index} of ${vault.current?.total ?? '?'}`], ['Save number', s.revision], ['Size', `${s.size} bytes`]] : [['State', s.message]])];
+    ...(s.index ? [['Share', `${s.index} of ${vault.current?.total ?? '?'}`], ['Frames', `${s.frames}, and ${s.pieces} are needed`], ['Save number', s.revision], ['Size', `${s.size} bytes`]] : [['State', s.message]])];
   dialog(`What ${nameOf(config)} sees`,
     h('dl', {}, rows.map(([k, v]) => [h('dt', {}, k), h('dd', {}, String(v))])),
-    s.peek && [h('pre', {}, hex(s.peek).replace(/(..)/g, '$1 ')), h('p', {}, 'The start of the share. No names, no count of entries, and one share alone does not even give the encrypted vault.')]);
+    s.peek && [h('pre', {}, hex(s.peek).replace(/(..)/g, '$1 ')), h('p', {}, 'The start of the first frame. No names, no count of entries, and one share alone does not even give the encrypted vault.')]);
 }
 
 function rows() {

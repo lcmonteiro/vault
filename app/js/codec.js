@@ -13,7 +13,6 @@ const ERRORS = {
 };
 
 export const MESSAGE = 2; // the densest stamp kind that still depends on its seed (FULL does not)
-export const MAX_NEEDED = 16;
 
 export class Codec {
   static async load(bytes) {

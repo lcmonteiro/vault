@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { createStamp } from '../app/js/crypto.js';
-import { combinations, fileBytes, parseFile, split } from '../app/js/shares.js';
+import { combinations, fileBytes, framesPerShare, join, parseFile, PIECES, split } from '../app/js/shares.js';
 import { Store } from '../app/js/store.js';
 import { minNeeded, problem, Vault } from '../app/js/vault.js';
 import { random, text } from '../app/js/bytes.js';
@@ -25,11 +25,19 @@ const kind = k => error => { assert.equal(error.kind, k, error.message); return 
 
 test('any needed shares join, fewer do not', () => {
   const data = random(3000);
-  for (const [k, n] of [[2, 2], [2, 3], [3, 4], [3, 5]]) {
-    const frames = split(codec, data, stamp, k, n).map(s => s.frame);
-    for (const group of combinations(frames, k)) assert.deepEqual(codec.decode(group, stamp, k), data);
-    assert.throws(() => codec.decode(frames.slice(0, k - 1), stamp, k), /not enough/);
+  for (const [k, n] of [[2, 2], [2, 3], [3, 4], [3, 5], [5, 8]]) {
+    const shares = split(codec, data, stamp, k, n);
+    for (const group of combinations(shares, k)) assert.deepEqual(join(codec, group, stamp), data);
+    for (const group of combinations(shares, k - 1)) assert.throws(() => join(codec, group, stamp), /not enough/);
   }
+});
+
+test('with two shares each has 51 of the 100 frames, none repeated, and one can be lost', () => {
+  const data = random(3000), shares = split(codec, data, stamp, 2, 3);
+  assert.deepEqual([PIECES, framesPerShare(2), ...shares.map(s => s.frames.length)], [100, 51, 51, 51, 51]);
+  assert.equal(new Set(shares.flatMap(s => s.frames.map(f => f.join()))).size, 153);
+  const short = { ...shares[0], frames: shares[0].frames.slice(1) };
+  assert.deepEqual(join(codec, [short, shares[1]], stamp), data);
 });
 
 test('stamps are full size and never repeat', () => {
@@ -64,8 +72,7 @@ test('all shares together need the passphrase and the stamp', async () => {
   await assert.rejects(device(repos, configs, { passphrase: 'wrong wrong wrong' }).load(), kind('key'));
   await assert.rejects(device(repos, configs, { stamp: createStamp(codec) }).load(), kind('key'));
   // even decoded, the content is ciphertext
-  const frames = ['a', 'b'].map(id => parseFile(repos.files.get(id).bytes)[0].share.frame);
-  const joined = codec.decode(frames, stamp, 2);
+  const joined = join(codec, ['a', 'b'].map(id => parseFile(repos.files.get(id).bytes)[0].share), stamp);
   assert.ok(!Buffer.from(joined).includes('mail') && !Buffer.from(joined).includes('p4ss'));
 });
 

@@ -20,6 +20,11 @@ All three are needed:
 | the stamp, a random 512 byte file | your devices, and the copy you download |
 | the passphrase | only with you |
 
+- The encrypted vault is coded so that 100 independent frames rebuild it. When any two providers
+  must open it, each gets 51 frames that no other has: two together hold 102, two to spare,
+  and one alone is 49 short. (With *k* providers needed, each gets `100 / k` rounded down,
+  plus one.) Every group of providers is checked before anything is sent.
+- One stamp serves all your devices.
 - [codec-share](https://github.com/lcmonteiro/codec-share) splits and stamps. Its coding
   hides, it **is not encryption**, so the entries are encrypted before. The AES key comes
   from the passphrase (PBKDF2-SHA256, 600 000 rounds) together with the stamp.
@@ -86,5 +91,12 @@ npm test                 # unit tests
 node tests/e2e.cjs       # in a browser, against fakes of the APIs (needs playwright)
 ```
 
-`app/codec-share.wasm` is the committed build of codec-share at
-`eed48f95bd401616e138f36e8572eab5867dc070` (MIT).
+`app/codec-share.wasm` is codec-share (MIT) at `eed48f95bd401616e138f36e8572eab5867dc070`
+with `wasm/codec-share.patch`, which raises its limit of 16 pieces to 128. Above 16, a coded
+frame merges at least a quarter of the pieces instead of all of them. To build it again:
+
+```bash
+git clone https://github.com/lcmonteiro/codec-share && cd codec-share
+git checkout eed48f95bd401616e138f36e8572eab5867dc070 && git apply ../vault/wasm/codec-share.patch
+WASI_SDK_PATH=/path/to/wasi-sdk-25.0 ./wasm/build.sh ../vault/app/codec-share.wasm
+```
