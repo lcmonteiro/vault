@@ -91,12 +91,5 @@ npm test                 # unit tests
 node tests/e2e.cjs       # in a browser, against fakes of the APIs (needs playwright)
 ```
 
-`app/codec-share.wasm` is codec-share (MIT) at `eed48f95bd401616e138f36e8572eab5867dc070`
-with `wasm/codec-share.patch`, which raises its limit of 16 pieces to 128. Above 16, a coded
-frame merges at least a quarter of the pieces instead of all of them. To build it again:
-
-```bash
-git clone https://github.com/lcmonteiro/codec-share && cd codec-share
-git checkout eed48f95bd401616e138f36e8572eab5867dc070 && git apply ../vault/wasm/codec-share.patch
-WASI_SDK_PATH=/path/to/wasi-sdk-25.0 ./wasm/build.sh ../vault/app/codec-share.wasm
-```
+`app/codec-share.wasm` is the committed build of codec-share at
+`5900d48c9be816e1c9a5860697c0b10786a55dca` (MIT).
