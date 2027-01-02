@@ -46,26 +46,42 @@ export class Codec {
     });
   }
 
+  /** only one frame at a time is in the wasm memory, files can be large */
   encode(data, stamp, needed, total) {
     this.#checkStamp(stamp);
-    const frame = this.#check(this.fn.cs_frame_size(data.length, needed));
-    const size = frame * total;
-    return this.#with([stamp, data, size], ([s, d, out]) => {
-      this.#check(this.fn.cs_encode(s, d, data.length, needed, total, out, size));
-      return Array.from({ length: total }, (_, i) => this.#read(out + i * frame, frame));
-    });
+    const size = this.#check(this.fn.cs_frame_size(data.length, needed));
+    const encoder = this.#with([stamp, data], ([s, d]) => this.#check(this.fn.cs_encoder_new(s, d, data.length, needed)));
+    try {
+      return this.#with([size], ([out]) => Array.from({ length: total }, () => {
+        this.#check(this.fn.cs_encoder_pop(encoder, 1, out, size));
+        return this.#read(out, size);
+      }));
+    } finally { this.fn.cs_encoder_free(encoder); }
   }
 
   decode(frames, stamp, needed) {
+    const size = needed * (frames[0]?.length ?? 0);
+    return this.#decoder(frames, stamp, needed, decoder =>
+      this.#with([size], ([out]) => this.#read(out, this.#check(this.fn.cs_decoder_pop(decoder, out, size)))));
+  }
+
+  /** do these frames decode? The mix of a frame depends only on its last 4 bytes, the seed,
+   *  so this needs no more than the seeds, whatever the size of the frames */
+  enough(frames, stamp, needed) {
+    const seeds = frames.map(f => { const short = new Uint8Array(8); short.set(f.subarray(-4), 4); return short; });
+    return this.#decoder(seeds, stamp, needed, decoder => this.fn.cs_decoder_size(decoder) >= needed);
+  }
+
+  #decoder(frames, stamp, needed, body) {
     this.#checkStamp(stamp);
-    const frame = frames[0]?.length;
-    if (!frame || frames.some(f => f.length !== frame)) throw new CodecError('frames differ in size');
-    const data = new Uint8Array(frame * frames.length);
-    frames.forEach((f, i) => data.set(f, i * frame));
-    return this.#with([stamp, data, data.length], ([s, d, out]) => {
-      const size = this.#check(this.fn.cs_decode(s, d, frame, frames.length, needed, out, data.length));
-      return this.#read(out, size);
-    });
+    const size = frames[0]?.length;
+    if (!size || frames.some(f => f.length !== size)) throw new CodecError('frames differ in size');
+    const decoder = this.#with([stamp], ([s]) => this.#check(this.fn.cs_decoder_new(s, needed, size)));
+    try {
+      for (const frame of frames)
+        if (this.#with([frame], ([f]) => this.#check(this.fn.cs_decoder_push(decoder, f, 1))) >= needed) break;
+      return body(decoder);
+    } finally { this.fn.cs_decoder_free(decoder); }
   }
 
   #checkStamp(stamp) {

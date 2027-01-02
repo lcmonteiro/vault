@@ -13,7 +13,7 @@ import { CodecError } from './codec.js';
 
 export const PIECES = 100;
 const FILE = utf8('VLT2');
-const HEADER = 17, MAX_FRAMES = 255, MAX_CHECKS = 500, MAX_RETRIES = 10;
+const HEADER = 17, MAX_FRAMES = 255, MAX_CHECKS = 500, LARGE = 256 * 1024, MAX_RETRIES = 10;
 const starts = (bytes, magic) => magic.every((b, i) => bytes[i] === b);
 
 /** frames in each share: `needed` shares reach PIECES, one less does not */
@@ -49,6 +49,12 @@ function opens(codec, data, stamp, shares, needed) {
   try {
     for (const group of combinations(shares, needed)) {
       if (++checks > MAX_CHECKS) break;
+      // joining every group of a large file takes too long on a phone: after the first one,
+      // it is enough that the others have independent frames
+      if (data.length > LARGE && checks > 1) {
+        if (!codec.enough(group.flatMap(s => s.frames), stamp, PIECES)) return false;
+        continue;
+      }
       const back = join(codec, group, stamp);
       if (back.length !== data.length || back.some((b, i) => b !== data[i])) return false;
     }
