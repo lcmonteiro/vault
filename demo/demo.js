@@ -45,12 +45,12 @@ const entries = [
 ].map(([name, user, url, note], i) => ({ id: `s${i}`, name, user, url, note, pass: `sample-${name.toLowerCase().replace(/\W/g, '-')}-${i}7` }));
 
 const panel = reload => h('section', { class: 'demo' },
-  h('p', {}, h('strong', {}, 'Demo with simulated repositories. '), 'Do not type real passwords. Take a provider offline and see what still opens:'),
+  h('p', {}, h('strong', {}, 'Demo with simulated repositories. '), 'No real passwords here. Take one offline:'),
   h('div', {}, configs.map(c => h('label', {},
     h('input', { type: 'checkbox', id: `off-${c.id}`, checked: down.has(c.id), onchange(e) {
       e.target.checked ? down.add(c.id) : down.delete(c.id);
       reload();
-    } }), ` ${nameOf(c)} offline`))));
+    } }), nameOf(c)))));
 
 const wasm = fromBase64(WASM);
 const codec = await Codec.load(wasm);

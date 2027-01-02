@@ -10,11 +10,17 @@ export class HostError extends Error {
 
 export const PROVIDERS = {
   github: { label: 'GitHub', url: 'https://github.com', fixed: true,
-    token: 'Fine-grained token for this one repository, with Contents: read and write.' },
+    newRepo: url => `${url}/new?name=vault-share&visibility=private`,
+    newToken: url => `${url}/settings/personal-access-tokens/new?name=Split+Vault&contents=write`,
+    token: 'Choose a long expiration. Under Repository access, pick Only select repositories and then yours. The Contents permission is already set to read and write.' },
   gitlab: { label: 'GitLab', url: 'https://gitlab.com',
-    token: 'Project access token with the api scope, or a personal one.' },
-  gitea: { label: 'Codeberg, Forgejo or Gitea', url: 'https://codeberg.org',
-    token: 'Access token with repository: read and write.' },
+    newRepo: url => `${url}/projects/new#blank_project`,
+    newToken: url => `${url}/-/user_settings/personal_access_tokens?name=Split+Vault&scopes=api`,
+    token: 'The api scope is already chosen. Choose a long expiration. This token reaches all your projects there.' },
+  gitea: { label: 'Forgejo or Gitea', url: 'https://codeberg.org',
+    newRepo: url => `${url}/repo/create`,
+    newToken: url => `${url}/user/settings/applications`,
+    token: 'Give it a name, and under permissions set repository to read and write.' },
 };
 
 export const DEFAULT_PATH = 'vault.share';

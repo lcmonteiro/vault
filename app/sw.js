@@ -2,7 +2,7 @@
 // held back; the shares are on other origins and are never cached.
 const CACHE = 'vault-app';
 const FILES = ['./', 'style.css', 'manifest.webmanifest', 'codec-share.wasm', 'icons/icon-192.png',
-  ...['boot', 'ui', 'dom', 'vault', 'shares', 'crypto', 'codec', 'hosts', 'store', 'bytes'].map(n => `js/${n}.js`)];
+  ...['boot', 'ui', 'setup', 'connect', 'dom', 'vault', 'shares', 'crypto', 'codec', 'hosts', 'store', 'bytes'].map(n => `js/${n}.js`)];
 
 self.addEventListener('install', e => {
   e.waitUntil(caches.open(CACHE).then(c => c.addAll(FILES)).then(() => self.skipWaiting()));

@@ -40,16 +40,19 @@ All three are needed:
 
 ## Use
 
-1. Create a private repository on two or more providers. Three, with any two opening the
-   vault, survives losing one.
-2. Create an access token for each, limited to that repository when the provider allows it:
-   - GitHub: fine-grained token, *Contents: read and write*
-   - GitLab: project access token, `api` scope
+Open the app and choose *Create a vault*. It takes three steps:
+
+1. **Passphrase.** What you do after it is kept encrypted, so you can leave the app to fetch
+   a token and go on later.
+2. **Repositories.** Connect two or more providers. Three, with any two opening the vault,
+   survives losing one. For each, the app links to the pages that create a private repository
+   and a token:
+   - GitHub: fine-grained token for that repository, *Contents: read and write*
+   - GitLab: token with the `api` scope
    - Codeberg, Forgejo, Gitea: token with *repository: read and write*
-3. Open the app, *Create a vault*, add the repositories, download the stamp file and choose
-   a passphrase. Keep the stamp file away from those repositories.
-4. On another device, *Open my vault on this device* with the same repositories, stamp and
-   passphrase.
+3. **Stamp.** Download the file and keep it away from those repositories.
+
+On another device, choose *I already have one*, with the same repositories, stamp and passphrase.
 
 A self-hosted server must allow cross-origin (CORS) API calls from the app's address.
 
@@ -83,7 +86,9 @@ Plain JavaScript modules, no dependencies and no build.
 | `app/js/crypto.js` | encryption, keys, stamp |
 | `app/js/codec.js` | the codec-share WebAssembly module |
 | `app/js/hosts.js` | GitHub, GitLab, Gitea and Forgejo |
-| `app/js/ui.js` | the interface |
+| `app/js/ui.js` | unlock, entries and settings |
+| `app/js/setup.js`, `connect.js` | the three steps, and connecting a repository |
+| `app/js/dom.js` | buttons, fields, sheets |
 | `demo/` | the same app over simulated repositories (`node demo/build.mjs`) |
 
 ```bash

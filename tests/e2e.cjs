@@ -40,51 +40,86 @@ async function provider(route) {
   const browser = await chromium.launch();
   const errors = [];
   const device = async () => {
-    const context = await browser.newContext({ viewport: { width: 420, height: 860 }, acceptDownloads: true, permissions: ['clipboard-read', 'clipboard-write'] });
+    const context = await browser.newContext({ viewport: { width: 390, height: 800 }, acceptDownloads: true, permissions: ['clipboard-read', 'clipboard-write'] });
     await context.route(url => url.host in repos, provider);
     const page = await context.newPage();
+    page.setDefaultTimeout(8000);
     page.on('pageerror', e => errors.push(e.message));
     page.on('console', m => m.type() === 'error' && !/ERR_FAILED|404|401/.test(m.text()) && errors.push(m.text()));
     await page.goto(origin);
     return page;
   };
   const shot = (page, name) => shots && page.screenshot({ path: path.join(shots, `${name}.png`) });
-  const add = async (page, type, repo) => {
-    if (!await page.getByLabel('Provider').isVisible()) await page.getByRole('button', { name: 'Add a repository' }).click();
-    await page.getByLabel('Provider').selectOption(type);
-    await page.getByLabel('Repository', { exact: true }).fill(repo);
-    await page.getByLabel('Access token').fill(`token-${type}`);
-    await page.getByRole('button', { name: 'Check and add' }).click();
-    await page.getByRole('button', { name: `Remove ${repo}` }).waitFor();
+  const button = (page, name, exact = true) => page.getByRole('button', { name, exact });
+  const press = (page, name, exact) => button(page, name, exact).click();
+  const fill = (page, label, value) => page.getByLabel(label, { exact: true }).fill(value);
+  const connect = async (page, name, repo, token = 'token-1') => {
+    await press(page, `Connect ${name}`, false);
+    await fill(page, 'Repository', repo);
+    await fill(page, 'Token', token);
+    await press(page, 'Check and connect');
   };
-  const addAll = async page => { await add(page, 'github', 'me/one'); await add(page, 'gitlab', 'me/two'); await add(page, 'gitea', 'me/three'); };
+  const connectAll = async page => {
+    for (const [name, repo] of [['GitHub', 'https://github.com/me/one'], ['GitLab', 'me/two'], ['Codeberg', 'me/three']]) {
+      await connect(page, name, repo);
+      await button(page, `Change ${name}`).waitFor();
+    }
+  };
+  const unlock = async (page, pass) => { await fill(page, 'Passphrase', pass); await press(page, 'Unlock'); };
 
-  // create
+  // create: the passphrase
   const page = await device();
-  await shot(page, 'welcome');
-  await page.getByRole('button', { name: 'Create a vault' }).click();
-  await addAll(page);
-  await page.getByLabel('Passphrase', { exact: true }).fill(PASS);
-  await page.getByLabel('Passphrase again').fill(PASS);
-  await page.getByRole('button', { name: 'Create the vault' }).click();
+  await shot(page, '1-welcome');
+  await press(page, 'Create a vault');
+  await fill(page, 'Passphrase', 'short');
+  await press(page, 'Continue');
+  await page.getByText('Use at least 12').waitFor();
+  await fill(page, 'Passphrase', PASS);
+  await fill(page, 'Repeat it', PASS);
+  await shot(page, '2-passphrase');
+  await press(page, 'Continue');
+
+  // the repositories: links with everything filled in, a refused token, then the three
+  await press(page, 'Connect GitHub', false);
+  assert.match(await page.getByRole('link', { name: 'Create a token' }).getAttribute('href'), /^https:\/\/github\.com\/settings\/personal-access-tokens\/new\?.*contents=write/);
+  await shot(page, '3-connect');
+  await fill(page, 'Repository', 'me/one');
+  await fill(page, 'Token', 'bad');
+  await press(page, 'Check and connect');
+  await page.getByText('token refused').waitFor();
+  await press(page, 'Close');
+  await page.getByText('Discard your changes?').waitFor();
+  await press(page, 'Discard');
+  await connectAll(page);
+  await shot(page, '4-repositories');
+
+  // the phone closes the app half way: it goes on from there
+  await page.reload();
+  await unlock(page, PASS);
+  await button(page, 'Change Codeberg').waitFor();
+  await press(page, 'Continue');
+  await press(page, 'Create the vault');
   await page.getByText('Download the stamp file first').waitFor();
-  const [download] = await Promise.all([page.waitForEvent('download'), page.getByRole('button', { name: 'Download the stamp file' }).click()]);
+  const [download] = await Promise.all([page.waitForEvent('download'), press(page, 'Download the stamp file', false)]);
   const stamp = await download.path();
   assert.equal((await readFile(stamp)).length, 512);
-  await shot(page, 'setup');
-  await page.getByRole('button', { name: 'Create the vault' }).click();
-  await page.getByText('Any 2 of these 3').waitFor();
+  await shot(page, '5-stamp');
+  await press(page, 'Create the vault');
+  await page.getByText('Your vault is ready').waitFor();
+  await shot(page, '6-empty');
 
   // add, copy
-  await page.getByRole('button', { name: 'Add', exact: true }).click();
-  await page.getByLabel('Name').fill('Mail <b>');
-  await page.getByLabel('User', { exact: true }).fill('me@example.com');
-  await page.getByRole('button', { name: 'Generate' }).click();
+  await press(page, 'Add the first credential');
+  await fill(page, 'Name', 'Mail <b>');
+  await fill(page, 'User', 'me@example.com');
+  await press(page, 'Generate a strong one');
+  await fill(page, 'Website', 'javascript:alert(1)');
   const secret = await page.getByLabel('Password', { exact: true }).inputValue();
   assert.equal(secret.length, 20);
-  await page.getByRole('button', { name: 'Save' }).click();
-  await page.getByText('Saved to every repository.').waitFor();
-  await page.getByRole('button', { name: 'Copy password of Mail' }).click();
+  await shot(page, '7-edit');
+  await press(page, 'Save');
+  await page.getByText('Saved.').waitFor();
+  await press(page, 'Copy password of Mail <b>');
   await page.getByText('Password copied').waitFor();
   assert.equal(await page.evaluate(() => navigator.clipboard.readText()), secret);
   for (const repo of Object.values(repos)) assert.ok(!Buffer.from(repo.file, 'base64').includes(secret));
@@ -92,50 +127,64 @@ async function provider(route) {
 
   // a second device, with one provider down
   const other = await device();
-  await other.getByRole('button', { name: 'Open my vault' }).click();
-  await addAll(other);
+  await press(other, 'I already have one');
+  await fill(other, 'Passphrase', PASS);
+  await press(other, 'Continue');
+  await connectAll(other);
+  await press(other, 'Continue');
   down.add('gitlab.com');
   await other.locator('#stamp-file').setInputFiles(stamp);
-  await other.getByLabel('Passphrase', { exact: true }).fill(PASS);
-  await other.getByRole('button', { name: 'Open the vault' }).click();
-  await other.getByRole('button', { name: 'Mail <b>', exact: false }).first().waitFor();
-  await other.getByRole('button', { name: 'Mail <b> me@example.com' }).click();
-  await other.getByLabel('User', { exact: true }).fill('new@example.com');
-  await other.getByRole('button', { name: 'Save' }).click();
-  await other.getByText('1 repository did not take it').waitFor();
-  await shot(other, 'one-down');
+  await other.getByText('Stamp loaded.').waitFor();
+  await press(other, 'Open the vault');
+  await button(other, 'Mail <b> me@example.com', false).click();
+  await shot(other, '8-view');
+  assert.equal(await other.getByRole('link').count(), 0); // a javascript: address is only text
+  await press(other, 'Edit');
+  await fill(other, 'User', 'new@example.com');
+  await press(other, 'Save');
+  await other.getByText('GitLab did not answer and will catch up').waitFor();
+  await shot(other, '9-one-down');
 
   // lock, wrong passphrase, unlock reads the change
-  await page.getByRole('button', { name: 'Lock' }).click();
-  await page.getByLabel('Passphrase', { exact: true }).fill('wrong');
-  await page.getByRole('button', { name: 'Unlock' }).click();
+  await press(page, 'Lock');
+  await unlock(page, 'wrong');
   await page.getByText('Wrong passphrase.').waitFor();
-  await page.getByLabel('Passphrase', { exact: true }).fill(PASS);
-  await page.getByRole('button', { name: 'Unlock' }).click();
+  await unlock(page, PASS);
   await page.getByText('new@example.com').waitFor();
 
   // too many down: nothing opens, then it comes back
   down.add('codeberg.org');
-  await page.getByRole('button', { name: 'Reload' }).click();
+  await press(page, 'Reload');
   await page.getByText('Not enough shares to open').waitFor();
   assert.equal(await page.getByText('new@example.com').count(), 0);
+  await shot(page, '10-closed');
   down.clear();
-  await page.getByRole('button', { name: 'Reload' }).click();
+  await press(page, 'Try again');
   await page.getByText('new@example.com').waitFor();
 
   // fewer repositories, from the settings
-  await page.getByRole('button', { name: 'Settings' }).click();
-  await page.getByRole('button', { name: 'Remove me/three' }).click();
-  await page.getByRole('button', { name: 'Save repositories' }).click();
-  await page.getByText('Any 2 of these 2').waitFor();
-  await other.getByRole('button', { name: 'Reload' }).click();
+  await press(page, 'Settings');
+  await shot(page, '11-settings');
+  await press(page, 'Change Codeberg');
+  await press(page, 'Remove');
+  await press(page, 'Save the changes');
+  await page.getByText('Saved.').waitFor();
+  assert.equal(await page.locator('.envelope').count(), 2);
+  await press(other, 'Reload');
   await other.getByText('new@example.com').waitFor();
 
-  // delete
-  await page.getByRole('button', { name: 'Mail <b> new@example.com' }).click();
-  await page.getByRole('button', { name: 'Delete' }).click();
-  await page.getByRole('button', { name: 'Press again to delete' }).click();
-  await page.getByText('No credentials yet').waitFor();
+  // delete, and undo
+  const entry = button(page, 'Mail <b> new@example.com', false);
+  await entry.click();
+  await press(page, 'Delete');
+  await press(page, 'Press again to delete');
+  await page.getByText('Your vault is ready').waitFor();
+  await press(page, 'Undo');
+  await entry.waitFor();
+
+  // nothing wider than a small phone
+  await page.setViewportSize({ width: 340, height: 700 });
+  assert.equal(await page.evaluate(() => document.documentElement.scrollWidth), 340);
 
   // installable: manifest without problems, and the app opens without network
   const cdp = await page.context().newCDPSession(page);
@@ -144,7 +193,7 @@ async function provider(route) {
   await page.evaluate(() => navigator.serviceWorker.ready);
   server.closeAllConnections(); await new Promise(done => server.close(done));
   await page.reload();
-  await page.getByRole('button', { name: 'Unlock' }).waitFor();
+  await button(page, 'Unlock').waitFor();
 
   assert.deepEqual(errors, []);
   await browser.close();
