@@ -5,7 +5,7 @@ import { h } from '../app/js/dom.js';
 import { HostError, nameOf } from '../app/js/hosts.js';
 import { Vault } from '../app/js/vault.js';
 import { start } from '../app/js/ui.js';
-import { fromBase64 } from '../app/js/bytes.js';
+import { fromBase64, utf8 } from '../app/js/bytes.js';
 import { WASM } from './wasm.js';
 
 const PASS = 'demo passphrase';
@@ -13,13 +13,19 @@ const files = new Map(), down = new Set();
 let version = 0;
 const wait = () => new Promise(done => setTimeout(done, 150));
 const answer = async id => { await wait(); if (down.has(id)) throw new HostError('network', 'not reachable'); };
-const open = ({ id }) => ({
-  async check() { await answer(id); },
-  async read() { await answer(id); return files.get(id) ?? { bytes: null, version: null }; },
+const open = ({ id: host, path }) => ({
+  async check() { await answer(host); },
+  async read() { await answer(host); return files.get(host + path) ?? { bytes: null, version: null }; },
+  async download() {
+    await answer(host);
+    if (!files.has(host + path)) throw new HostError('missing', 'not found');
+    return files.get(host + path).bytes;
+  },
+  async remove() { await answer(host); files.delete(host + path); },
   async write(bytes, seen) {
-    await answer(id);
-    if ((files.get(id)?.version ?? null) !== seen) throw new HostError('conflict', 'changed by another device');
-    files.set(id, { bytes, version: ++version });
+    await answer(host);
+    if ((files.get(host + path)?.version ?? null) !== seen) throw new HostError('conflict', 'changed by another device');
+    files.set(host + path, { bytes, version: ++version });
   },
 });
 
@@ -59,4 +65,7 @@ await store.save({ configs, stamp }, PASS);
 const vault = new Vault({ codec, configs, passphrase: PASS, stamp, open });
 await vault.create(2);
 await vault.save(() => entries);
+await vault.addFiles([
+  { name: 'Wi-Fi codes.txt', type: 'text/plain', bytes: utf8('Sample file\n\nHome network   sample-network\nCode           sample-code-27\n') },
+  { name: 'House contract.pdf', type: 'application/pdf', bytes: crypto.getRandomValues(new Uint8Array(48_000)) }]);
 start({ wasm, demo: { open, store, passphrase: PASS, hint: PASS, panel } });

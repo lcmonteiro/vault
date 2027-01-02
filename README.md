@@ -1,6 +1,7 @@
 # Split Vault
 
-A small web app, installable from the browser, that keeps your credentials split across
+A small web app, installable from the browser, that keeps your credentials and confidential
+files split across
 private repositories on different providers (GitHub, GitLab, Codeberg, any Forgejo or
 Gitea). No provider can read the credentials, or holds enough to rebuild them.
 
@@ -35,6 +36,15 @@ All three are needed:
 - More than half of the shares are always needed, so two devices cannot complete two
   different saves, and an old version is noticed.
 - Each file also keeps the share of the save before, so an interrupted save loses nothing.
+
+### Files
+
+Any file up to 10 MB. Each one is encrypted with its own random key (AES-256-GCM), which is
+kept in the vault, then split like the vault and with the same stamp. The shares go to the
+folder `vault.share.files` of each repository. Every provider must answer to add a file;
+after that, any two open it. Replacing a repository makes the shares of all files again.
+
+Providers see how many files there are and about how large, not their names, types or content.
 
 **Losing the stamp and every device, or the passphrase, loses the vault.** There is no recovery.
 
@@ -73,6 +83,8 @@ type, so host it somewhere you trust.
 - It does not protect from malware, or a browser extension that reads pages, on your device.
 - Providers see when you save, and the repositories keep the old shares in their history.
 - Replacing a repository does not erase the share that the old one holds.
+- Deleting a file removes its shares and its key from the current vault, but the repositories
+  keep old versions in their history.
 - The passphrase cannot be changed yet.
 
 ## Development
@@ -84,6 +96,7 @@ Plain JavaScript modules, no dependencies and no build.
 | `app/js/vault.js` | open, save, conflicts, changing repositories |
 | `app/js/shares.js` | split, and the file kept in each repository |
 | `app/js/crypto.js` | encryption, keys, stamp |
+| `app/js/files.js` | confidential files |
 | `app/js/codec.js` | the codec-share WebAssembly module |
 | `app/js/hosts.js` | GitHub, GitLab, Gitea and Forgejo |
 | `app/js/ui.js` | unlock, entries and settings |
@@ -97,4 +110,4 @@ node tests/e2e.cjs       # in a browser, against fakes of the APIs (needs playwr
 ```
 
 `app/codec-share.wasm` is the committed build of codec-share at
-`5900d48c9be816e1c9a5860697c0b10786a55dca` (MIT).
+`78e1846ac8ffc01eaa8fa39217bc83c537eae8af` (MIT).

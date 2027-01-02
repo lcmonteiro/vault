@@ -19,9 +19,14 @@ async function provider(route) {
   if (method === 'OPTIONS') return reply(200, {});
   log.push(`${method} ${url.host}`);
   if (down.has(url.host)) return route.abort();
-  const repo = repos[url.host], sent = request.headers();
+  const name = url.pathname.replace(/\/raw\/(?=vault)/, '/contents/').split(/contents\/|files\//).slice(1).join('files/').replace(/\/raw$/, '');
+  const raw = /\/raw/.test(url.pathname) || request.headers().accept?.includes('raw');
+  const main = repos[url.host], sent = request.headers();
   if (!(sent.authorization ?? sent['private-token'])?.includes('token-')) return reply(401, {});
-  if (!/contents|files/.test(url.pathname)) return reply(200, { private: true, visibility: 'private', default_branch: 'main', permissions: { push: true } });
+  if (!/contents|files|\/raw\//.test(url.pathname)) return reply(200, { private: true, visibility: 'private', default_branch: 'main', permissions: { push: true } });
+  const repo = decodeURIComponent(name) === 'vault.share' ? main : ((main.others ??= {})[decodeURIComponent(name)] ??= {});
+  if (method === 'GET' && raw) return repo.file ? route.fulfill({ status: 200, headers, body: Buffer.from(repo.file, 'base64') }) : reply(404, {});
+  if (method === 'DELETE') { delete main.others[decodeURIComponent(name)]; return reply(200, {}); }
   if (method === 'GET') return repo.file ? reply(200, { content: repo.file, encoding: 'base64', sha: repo.version, last_commit_id: repo.version }) : reply(404, {});
   const body = request.postDataJSON();
   if ((body.sha ?? body.last_commit_id) !== repo.version) return reply(409, {});
@@ -125,6 +130,34 @@ async function provider(route) {
   for (const repo of Object.values(repos)) assert.ok(!Buffer.from(repo.file, 'base64').includes(secret));
   assert.ok(!(await page.evaluate(() => JSON.stringify(localStorage))).includes('token-'));
 
+  // files: a picture and a text, shown and downloaded
+  const png = await readFile(path.join(APP, 'icons/icon-192.png'));
+  await press(page, 'Add');
+  await shot(page, '12-add');
+  await page.locator('dialog input[type=file]').setInputFiles([
+    { name: 'photo.png', mimeType: 'image/png', buffer: png }, { name: 'contract.txt', mimeType: 'text/plain', buffer: Buffer.from('very private') }]);
+  await page.getByText('2 files added to every provider.').waitFor();
+  await shot(page, '13-list');
+  for (const repo of Object.values(repos)) {
+    const stored = Object.values(repo.others).filter(f => f.file);
+    assert.equal(stored.length, 2);
+    for (const f of stored) assert.ok(!Buffer.from(f.file, 'base64').includes('very private'));
+  }
+  await press(page, 'photo.png', false);
+  await press(page, 'Show');
+  await page.waitForFunction(() => document.querySelector('.preview img')?.naturalWidth === 192);
+  await shot(page, '14-file');
+  const [copy] = await Promise.all([page.waitForEvent('download'), press(page, 'Download')]);
+  assert.ok((await readFile(await copy.path())).equals(png));
+  await press(page, 'Close');
+  await press(page, 'Files');
+  assert.equal(await page.locator('.entries li').count(), 2);
+  await press(page, 'photo.png', false);
+  await press(page, 'Delete');
+  await press(page, 'Press again, it cannot be undone');
+  await page.getByText('photo.png deleted.').waitFor();
+  for (const repo of Object.values(repos)) assert.equal(Object.values(repo.others).filter(f => f.file).length, 1);
+
   // a second device, with one provider down
   const other = await device();
   await press(other, 'I already have one');
@@ -170,6 +203,10 @@ async function provider(route) {
   await press(page, 'Save the changes');
   await page.getByText('Saved.').waitFor();
   assert.equal(await page.locator('.envelope').count(), 2);
+  await press(page, 'contract.txt', false); // made again for the two that stay
+  await press(page, 'Show');
+  await page.getByText('very private').waitFor();
+  await press(page, 'Close');
   await press(other, 'Reload');
   await other.getByText('new@example.com').waitFor();
 
@@ -178,7 +215,7 @@ async function provider(route) {
   await entry.click();
   await press(page, 'Delete');
   await press(page, 'Press again to delete');
-  await page.getByText('Your vault is ready').waitFor();
+  await page.getByText('deleted.').waitFor();
   await press(page, 'Undo');
   await entry.waitFor();
 

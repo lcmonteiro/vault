@@ -3,6 +3,7 @@ import { concat, u32 } from './bytes.js';
 import { Keys, newSalt, seal, unseal } from './crypto.js';
 import { combinations, fileBytes, join, parseFile, split } from './shares.js';
 import { nameOf, serverOf } from './hosts.js';
+import { dropFile, readFile, storeFile } from './files.js';
 
 export class VaultError extends Error {
   constructor(kind, message) { super(message); this.kind = kind; }
@@ -117,6 +118,8 @@ export class Vault {
   async load() {
     const { files, found, newer } = await this.#read(this.configs);
     if (!found) throw new VaultError('empty', 'There is no vault in these repositories.');
+    // a read that started before a save and ended after it brings nothing new
+    if (this.current && found.revision < this.current.revision) return this.entries;
     this.#accept(found);
     this.#note(files, found.revision);
     this.newer = newer.length > 0;
@@ -144,12 +147,65 @@ export class Vault {
     if (done.length < files.length) throw new VaultError('hosts', `The vault was not created. ${describe(files.filter(f => f.error))}`);
   }
 
+  // files, see files.js: first the content goes to the hosts, then its entry to the vault
+  #place(configs = this.configs, needed = this.current.needed) {
+    return { codec: this.codec, stamp: this.stamp, open: this.open, configs, needed };
+  }
+
+  /** files: [{ name, type, bytes }] */
+  async addFiles(files, { progress, force } = {}) {
+    const place = this.#place(), added = [];
+    if (this.current.total !== place.configs.length) throw new VaultError('config', 'This vault uses other repositories now. Update them in Settings.');
+    try {
+      for (const { name, type, bytes } of files) {
+        progress?.(added.length + 1, name);
+        added.push({ id: crypto.randomUUID(), kind: 'file', name, type, size: bytes.length, added: Date.now(), ...await storeFile(place, bytes) });
+      }
+      // `like`: the shares were made for these hosts, another device may have changed them
+      await this.save(entries => [...entries, ...added], { force, like: { total: place.configs.length, needed: place.needed } });
+    } catch (error) {
+      if (!this.entries.some(e => added.some(a => a.id === e.id))) await Promise.all(added.map(f => dropFile(place, f)));
+      throw error;
+    }
+  }
+
+  readFile(entry) { return readFile(this.#place(), entry); }
+
+  async removeFile(entry, options) {
+    await this.save(entries => entries.filter(e => e.id !== entry.id), options);
+    await dropFile(this.#place(), entry);
+  }
+
+  /** the shares of the files depend on the hosts: with other hosts, they are made again */
+  async moveTo(configs, needed, options = {}) {
+    const from = this.#place(), to = this.#place(configs, needed), moved = new Map();
+    const reason = problem(configs, needed);
+    if (reason) throw new VaultError('config', reason);
+    const old = this.entries.filter(e => e.kind === 'file');
+    try {
+      for (const entry of old) {
+        options.progress?.(moved.size + 1, old.length);
+        moved.set(entry.id, await storeFile(to, await readFile(from, entry)));
+      }
+      await this.save(entries => entries.map(e => {
+        if (e.kind !== 'file') return e;
+        if (!moved.has(e.id)) throw new VaultError('files', 'Another device added a file meanwhile. Reload and try again.');
+        return { ...e, ...moved.get(e.id) };
+      }), { ...options, configs, needed });
+    } catch (error) {
+      await Promise.all([...moved.values()].map(f => dropFile(to, f)));
+      throw error;
+    }
+    await Promise.all(old.map(f => dropFile(from, f)));
+  }
+
   /**
    * reads the latest entries, applies `change` to them and writes everything
    *   configs, needed  a new set of hosts, kept in `this` only when the save completes
+   *   like             { needed, total } the vault must still have
    *   force            save over a newer revision that does not open from here
    */
-  async save(change, { configs = this.configs, needed, force = false } = {}) {
+  async save(change, { configs = this.configs, needed, like, force = false } = {}) {
     const moving = configs !== this.configs || needed !== undefined;
     for (let attempt = 1; ; attempt++) {
       const all = [...this.configs.filter(c => !configs.some(n => n.id === c.id)), ...configs];
@@ -159,6 +215,7 @@ export class Vault {
         'A newer save exists that these repositories cannot open. Another device may have changed the repositories, or its save was interrupted.');
       if (!moving && found.total !== configs.length) throw new VaultError('config',
         `This vault now uses ${found.total} repositories and this device knows ${configs.length}. Update them in Settings.`);
+      if (like && (like.total !== found.total || like.needed !== found.needed)) throw new VaultError('config', 'Another device changed the repositories meanwhile. Reload and try again.');
       const wanted = needed ?? found.needed;
       const reason = problem(configs, wanted);
       if (reason) throw new VaultError('config', reason);

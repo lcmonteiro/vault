@@ -3,6 +3,7 @@ import { hex } from './bytes.js';
 import { Codec } from './codec.js';
 import { repositories } from './connect.js';
 import { dialog, field, form, h, icon, iconButton, link, reveal, saveFile, sure, toast } from './dom.js';
+import { MAX_FILE } from './files.js';
 import { nameOf, openHost } from './hosts.js';
 import { setup } from './setup.js';
 import { framesPerShare, PIECES } from './shares.js';
@@ -11,7 +12,7 @@ import { problem, Vault } from './vault.js';
 
 const LOCK_AFTER = 5 * 60_000, CLEAR_CLIPBOARD = 30_000, FRESH = 60_000;
 
-let root, open, store, demo, codec;
+let root, open, store, demo, codec, kind = 'all', working = false;
 let vault = null, passphrase = '', query = '', lastUse = Date.now(), lastRead = 0, installPrompt = null, clipTimer;
 
 /** demo: { open, store, passphrase, panel(reload) } replaces the repositories and the device */
@@ -37,7 +38,7 @@ export async function start(options = {}) {
 
 const busy = () => !!document.querySelector('dialog[open]');
 
-function expire() { if (vault && Date.now() - lastUse > LOCK_AFTER) lock(); }
+function expire() { if (vault && !working && Date.now() - lastUse > LOCK_AFTER) lock(); }
 
 /** back in the app after a while: another device may have saved */
 async function refresh() {
@@ -49,7 +50,7 @@ async function refresh() {
 }
 
 function lock() {
-  vault = null; passphrase = ''; query = '';
+  vault = null; passphrase = ''; query = ''; kind = 'all';
   store.forgetKey?.();
   document.querySelectorAll('dialog, .toast').forEach(d => d.remove());
   gate();
@@ -112,7 +113,8 @@ function home(failure) {
       h('button', { onclick: e => reload(e.target) }, 'Try again'), h('button', { onclick: settings }, 'Check the repositories')))
     : vault.newer ? h('div', { class: 'notice', role: 'alert' }, h('p', {}, 'This may be an older version: a newer save cannot be opened from here. If you changed the repositories on another device, change them here too.'),
       h('div', { class: 'actions' }, h('button', { onclick: settings }, 'Check the repositories'))) : null;
-  const many = vault.entries.length;
+  const many = vault.entries.length, files = vault.entries.filter(isFile).length;
+  if (!files || files === many) kind = 'all';
   show(
     h('div', { class: 'top' },
       h('header', {}, h('span', { class: 'brand' }, 'Split Vault'), h('nav', {},
@@ -127,9 +129,11 @@ function home(failure) {
     demo?.panel?.(reload),
     h('main', { class: 'list' }, notice,
       many > 0 && h('div', { class: 'search' }, icon('search'),
-        h('input', { type: 'search', id: 'search', placeholder: `Search ${many} ${many === 1 ? 'credential' : 'credentials'}`, 'aria-label': 'Search', value: query, oninput(e) { query = e.target.value; draw(); } })),
+        h('input', { type: 'search', id: 'search', placeholder: `Search ${many} ${many === 1 ? 'item' : 'items'}`, 'aria-label': 'Search', value: query, oninput(e) { query = e.target.value; draw(); } })),
+      files > 0 && files < many && h('div', { class: 'kinds', role: 'group', 'aria-label': 'Show' }, [['all', 'All'], ['login', 'Credentials'], ['file', 'Files']].map(([id, label]) =>
+        h('button', { class: 'kind', 'aria-pressed': String(kind === id), onclick(e) { kind = id; for (const b of e.target.parentNode.children) b.setAttribute('aria-pressed', String(b === e.target)); draw(); } }, label))),
       list,
-      current && many > 0 && h('button', { class: 'main add', onclick: () => edit(null) }, icon('plus'), 'Add')));
+      current && many > 0 && h('button', { class: 'main add', onclick: add }, icon('plus'), 'Add')));
   draw();
 }
 
@@ -157,18 +161,61 @@ function providers() {
     h('button', { type: 'button', onclick(e) { e.target.closest('dialog').close(); settings(); } }, 'Change the repositories')]);
 }
 
+const isFile = entry => entry.kind === 'file';
+const sizeOf = n => (n < 1000 ? `${n} bytes` : n < 1e6 ? `${Math.round(n / 1000)} KB` : `${(n / 1e6).toFixed(1)} MB`);
+
+function add() {
+  const close = e => e.target.closest('dialog').close();
+  dialog('Add', [
+    h('button', { type: 'button', class: 'slot', onclick(e) { close(e); edit(null); } }, h('span', { class: 'letter' }, icon('key')),
+      h('span', { class: 'grow' }, h('strong', {}, 'Credential'), h('small', {}, 'User, password, website and notes'))),
+    filePicker('slot', e => close(e), [h('span', { class: 'letter' }, icon('file')),
+      h('span', { class: 'grow' }, h('strong', {}, 'Files'), h('small', {}, 'Documents, photos or anything else, up to 10 MB each'))])]);
+}
+
+/** a button that opens the file chooser of the device */
+function filePicker(cls, chosen, body) {
+  const input = h('input', { type: 'file', multiple: true, class: 'hidden', 'aria-label': 'Choose files', onchange(e) {
+    const files = [...input.files];
+    chosen(e);
+    if (files.length) upload(files);
+  } });
+  return h('label', { class: cls }, body, input);
+}
+
+async function upload(files) {
+  const large = files.find(f => f.size > MAX_FILE);
+  if (large) return toast(`${large.name} has ${sizeOf(large.size)}. The limit is 10 MB.`);
+  const status = h('p', { role: 'status' }, 'Reading…'), error = h('p', { class: 'error', role: 'alert', hidden: true });
+  const bar = h('progress', { max: files.length, 'aria-label': 'Progress' });
+  const box = dialog(files.length === 1 ? 'Adding a file' : `Adding ${files.length} files`, [status, bar, error], { locked: () => working });
+  const progress = (n, name) => { status.textContent = `Encrypting and sending ${name}. Keep the app open.`; if (files.length > 1) bar.value = n - 1; };
+  working = true;
+  try {
+    const read = await Promise.all(files.map(async f => ({ name: f.name, type: f.type, bytes: new Uint8Array(await f.arrayBuffer()) })));
+    // a moment to draw the sheet: coding a large file keeps the page busy
+    await new Promise(done => setTimeout(done, 60));
+    await commit(options => vault.addFiles(read, { ...options, progress }), () => { working = false; box.close(); },
+      { message: files.length === 1 ? 'File added to every provider.' : `${files.length} files added to every provider.` });
+  } catch (e) {
+    status.hidden = bar.hidden = true;
+    error.replaceChildren(e.message, ...(e.actions ?? []));
+    error.hidden = false;
+  } finally { working = false; lastUse = Date.now(); }
+}
+
 const initial = name => [...name.trim()][0]?.toUpperCase() ?? '?';
 
 function rows() {
   const q = query.trim().toLowerCase();
   if (!vault.current) return [];
   if (!vault.entries.length) return [h('li', { class: 'empty' }, h('h2', {}, 'Your vault is ready'), h('p', {}, 'Everything you add is encrypted here, before it is sent.'),
-    h('button', { class: 'main', onclick: () => edit(null) }, 'Add the first credential'))];
-  const found = vault.entries.filter(e => [e.name, e.user, e.url].some(x => x?.toLowerCase().includes(q))).sort((a, b) => a.name.localeCompare(b.name));
-  if (!found.length) return [h('li', { class: 'empty' }, h('p', {}, `Nothing matches “${query.trim()}”.`))];
+    h('div', { class: 'actions' }, h('button', { class: 'main', onclick: () => edit(null) }, 'Add the first credential'), h('button', { onclick: add }, 'Add a file')))];
+  const found = vault.entries.filter(e => (kind === 'all' || (kind === 'file') === isFile(e)) && [e.name, e.user, e.url, e.note].some(x => x?.toLowerCase().includes(q))).sort((a, b) => a.name.localeCompare(b.name));
+  if (!found.length) return [h('li', { class: 'empty' }, h('p', {}, q ? `Nothing matches “${query.trim()}”.` : 'Nothing here.'))];
   return found.map(e => h('li', {},
-    h('button', { class: 'entry', onclick: () => view(e) }, h('span', { class: 'letter', 'aria-hidden': 'true' }, initial(e.name)),
-      h('span', { class: 'grow' }, h('strong', {}, e.name), h('small', {}, e.user || e.url || ''))),
+    h('button', { class: 'entry', onclick: () => (isFile(e) ? viewFile(e) : view(e)) }, h('span', { class: 'letter', 'aria-hidden': 'true' }, isFile(e) ? icon('file') : initial(e.name)),
+      h('span', { class: 'grow' }, h('strong', {}, e.name), h('small', {}, isFile(e) ? sizeOf(e.size) : e.user || e.url || ''))),
     e.pass && iconButton('copy', `Copy password of ${e.name}`, event => copy(e.pass, event.currentTarget, true))));
 }
 
@@ -189,9 +236,56 @@ function webAddress(url) {
   } catch { return null; }
 }
 
+const line = (label, shown, ...buttons) => h('div', { class: 'line' }, h('div', { class: 'grow' }, h('small', {}, label), shown), ...buttons);
+const text = value => h('span', { class: 'value' }, value);
+
+const PICTURE = /^image\/(png|jpeg|gif|webp|avif|bmp)$/, PLAIN = /^(text\/|application\/(json|xml|yaml|x-yaml|toml)$)|^$/, MAX_TEXT = 200_000;
+
+function viewFile(entry) {
+  const error = h('p', { class: 'error', role: 'alert', hidden: true }), place = h('div', { class: 'preview', hidden: true });
+  const fail = e => { error.replaceChildren(e.message, ...(e.actions ?? [])); error.hidden = false; };
+  let bytes = null, url = null;
+  const act = (label, run, cls) => {
+    const button = h('button', { type: 'button', class: cls, async onclick() {
+      error.hidden = true; button.disabled = true; button.textContent = bytes ? label : 'Opening…';
+      try { bytes ??= await vault.readFile(entry); if (box.open) await run(); } catch (e) { fail(e); } finally { button.disabled = false; button.textContent = label; }
+    } }, label);
+    return button;
+  };
+  const show = act('Show', () => {
+    if (PICTURE.test(entry.type)) {
+      url ??= URL.createObjectURL(new Blob([bytes], { type: entry.type }));
+      place.replaceChildren(h('img', { src: url, alt: entry.name }));
+    } else {
+      let content;
+      try { content = new TextDecoder('utf-8', { fatal: true }).decode(bytes); } catch { throw new Error('This file cannot be shown here. Download it to open it.'); }
+      place.replaceChildren(h('pre', {}, content.slice(0, MAX_TEXT), content.length > MAX_TEXT && '…'));
+    }
+    place.hidden = false; show.hidden = true;
+  }, 'main');
+  const shown = PICTURE.test(entry.type) || (PLAIN.test(entry.type) && entry.size < 1e6);
+  const box = dialog(entry.name, [
+    line('Size', text(sizeOf(entry.size))), line('Added', text(new Date(entry.added).toLocaleDateString(undefined, { dateStyle: 'long' }))),
+    entry.note && line('Notes', text(entry.note)), place, error,
+    h('div', { class: 'actions' }, shown && show,
+      act('Download', () => { if (demo) throw new Error('Downloads are off in this demo.'); saveFile(bytes, entry.name, entry.type || undefined); toast('Downloaded. That copy is not encrypted.'); }, shown ? undefined : 'main'),
+      h('button', { type: 'button', onclick() { box.close(); rename(entry); } }, 'Edit'),
+      sure('Delete', 'Press again, it cannot be undone', async () => {
+        try { await commit(options => vault.removeFile(entry, options), () => box.close(), { message: `${entry.name} deleted.` }); } catch (e) { fail(e); }
+      }))].filter(Boolean));
+  box.addEventListener('close', () => { if (url) URL.revokeObjectURL(url); bytes = null; });
+}
+
+function rename(entry) {
+  const name = field('Name', { value: entry.name }), note = field('Notes', { value: entry.note, rows: 3 });
+  const box = dialog(`Edit ${entry.name}`, form({}, [name, note], 'Save', () => {
+    const next = { name: name.input.value.trim(), note: note.input.value };
+    if (!next.name) throw new Error('Give it a name.');
+    return save(entries => entries.map(e => (e.id === entry.id ? { ...e, ...next } : e)), {}, () => box.close());
+  }, 'Saving…'), { dirty: () => name.input.value !== entry.name || note.input.value !== (entry.note ?? '') });
+}
+
 function view(entry) {
-  const line = (label, shown, ...buttons) => h('div', { class: 'line' }, h('div', { class: 'grow' }, h('small', {}, label), shown), ...buttons);
-  const text = value => h('span', { class: 'value' }, value);
   const secret = h('span', { class: 'value' }, '••••••••••');
   let shown = false;
   const eye = iconButton('eye', 'Show password', () => {
@@ -227,14 +321,16 @@ export function generate(size = 20, symbols = true) {
   return out;
 }
 
-/** saves, asking before writing over a newer version that does not open from here */
-async function save(change, options = {}, after, done) {
+const save = (change, options, after, done) => commit(more => vault.save(change, { ...options, ...more }), after, done);
+
+/** runs something that saves, asking before it writes over a newer version that does not open from here */
+async function commit(run, after, done, options = {}) {
   const mine = vault;
-  try { await mine.save(change, options); } catch (error) {
+  try { await run(options); } catch (error) {
     if (error.kind === 'newer') error.actions = [h('button', { type: 'button', class: 'danger', async onclick(e) {
       const place = e.target.parentNode;
       e.target.disabled = true;
-      try { await save(change, { ...options, force: true }, after, done); } catch (again) { place.textContent = again.message; }
+      try { await commit(run, after, done, { force: true }); } catch (again) { place.textContent = again.message; }
     } }, 'Save over it')];
     throw error;
   }
@@ -284,12 +380,18 @@ function settings() {
     const keep = async () => { await store.save({ configs, stamp: mine.stamp }, passphrase); box.close(); };
     // new tokens for the same places need no new shares, and may be what lets the vault open
     const same = configs.length === mine.configs.length && configs.every(c => mine.configs.some(m => m.id === c.id));
-    if (!same || (mine.current && needed !== mine.current.needed)) return save(e => e, { configs, needed }, keep);
+    if (!same || (mine.current && needed !== mine.current.needed)) {
+      working = true;
+      const progress = (n, all) => { moving.textContent = `Moving file ${n} of ${all}. Keep the app open.`; };
+      try { return await commit(options => mine.moveTo(configs, needed, { ...options, progress }), keep); } finally { working = false; moving.textContent = ''; }
+    }
     mine.configs = configs;
     await keep();
     await reload();
   }, 'Saving…');
   node.actions.hidden = true;
+  const moving = h('p', { class: 'tip', role: 'status' });
+  node.actions.before(moving);
   const box = dialog('Settings', [h('h3', {}, 'Repositories'), node,
     h('h3', {}, 'Another device'),
     h('p', {}, 'Open the app there and choose “I already have one”. You need the passphrase, a token for each repository, and the stamp file.'),

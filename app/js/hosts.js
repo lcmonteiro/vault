@@ -1,6 +1,8 @@
 // Where the shares live: one file in a private repository of each provider.
 //   read()                 -> { bytes | null, version }
 //   write(bytes, version)  fails with kind 'conflict' when the file changed since `version`
+//   download()             -> bytes, also of a large file
+//   remove()               deletes the file, if it is there
 //   check()                -> fails unless the repository is private and writable
 import { fromBase64, toBase64 } from './bytes.js';
 
@@ -24,7 +26,7 @@ export const PROVIDERS = {
 };
 
 export const DEFAULT_PATH = 'vault.share';
-const MESSAGE = 'Update';
+const MESSAGE = 'Update', LONG = 180_000;
 const encodePath = path => path.split('/').map(encodeURIComponent).join('/');
 
 /** the server that sees the share: shares on the same one count together */
@@ -59,19 +61,22 @@ export function openHost(config, fetch = globalThis.fetch.bind(globalThis)) {
 class Host {
   constructor(config, fetch) { this.config = config; this.fetch = fetch; }
 
-  async call(method, url, body) {
+  async call(method, url, body, { accept, raw, timeout = 20_000 } = {}) {
     let response;
     try {
       response = await this.fetch(url, {
         method,
         // api.github.com lets browsers cache answers: an old share must never come back
         cache: 'no-store', credentials: 'omit', referrerPolicy: 'no-referrer',
-        headers: { ...this.auth(), ...(body && { 'Content-Type': 'application/json' }) },
+        headers: { ...this.auth(), ...(accept && { Accept: accept }), ...(body && { 'Content-Type': 'application/json' }) },
         body: body && JSON.stringify(body),
-        signal: AbortSignal.timeout(20_000),
+        signal: AbortSignal.timeout(body?.content?.length > 100_000 ? LONG : timeout),
       });
     } catch {
       throw new HostError('network', 'not reachable');
+    }
+    if (raw && response.ok) {
+      try { return new Uint8Array(await response.arrayBuffer()); } catch { throw new HostError('network', 'connection lost'); }
     }
     const data = await response.json().catch(() => ({}));
     if (response.ok) return data;
@@ -80,6 +85,7 @@ class Host {
     if (response.status === 401) throw new HostError('auth', 'token refused or expired');
     if (response.status === 403) throw new HostError('auth', 'token not allowed, or too many requests');
     if (response.status === 404) throw new HostError('missing', 'not found');
+    if (response.status === 413) throw new HostError('http', 'the file is too large for this server');
     throw new HostError('http', `server error ${response.status}`);
   }
 
@@ -96,6 +102,18 @@ class Host {
     }
     if (typeof file.content !== 'string' || file.encoding !== 'base64') throw new HostError('http', 'unexpected answer');
     return { bytes: fromBase64(file.content), version: this.versionOf(file) };
+  }
+
+  download() { return this.call('GET', this.rawUrl(), null, { raw: true, timeout: LONG, accept: this.rawType }); }
+
+  async remove() {
+    try {
+      // the object type gives the version of a file of any size, without its content
+      const file = await this.call('GET', this.fileUrl(true), null, { accept: this.github && 'application/vnd.github.object+json', timeout: LONG });
+      await this.call('DELETE', this.fileUrl(), await this.removal(file));
+    } catch (error) {
+      if (error.kind !== 'missing') throw error;
+    }
   }
 
   async repository() {
@@ -127,6 +145,9 @@ class Contents extends Host {
     return `${this.github ? 'https://api.github.com' : `${this.config.url}/api/v1`}/repos/${encodePath(this.config.repo)}`;
   }
   fileUrl() { return `${this.repoUrl()}/contents/${encodePath(this.config.path)}`; }
+  get rawType() { return this.github ? 'application/vnd.github.raw+json' : '*/*'; }
+  rawUrl() { return this.github ? this.fileUrl() : `${this.repoUrl()}/raw/${encodePath(this.config.path)}`; }
+  removal(file) { return { message: MESSAGE, sha: file.sha }; }
   versionOf(file) { return file.sha; }
   isPrivate(repo) { return repo.private === true; }
   isConflict(status) { return status === 409 || status === 422; }
@@ -143,15 +164,17 @@ class GitLab extends Host {
   fileUrl(read) {
     return `${this.repoUrl()}/repository/files/${encodeURIComponent(this.config.path)}${read ? '?ref=HEAD' : ''}`;
   }
+  rawUrl() { return `${this.fileUrl()}/raw?ref=HEAD`; }
+  async removal() { return { branch: await this.defaultBranch(), commit_message: MESSAGE }; }
+  async defaultBranch() { return (this.branch ??= (await this.repository()).default_branch || 'main'); }
   versionOf(file) { return file.last_commit_id; }
   isPrivate(repo) { return repo.visibility === 'private'; }
   isConflict(status, message) {
     return status === 409 || (status === 400 && /has changed|already exists|doesn't exist/i.test(message));
   }
   async write(bytes, version) {
-    this.branch ??= (await this.repository()).default_branch || 'main';
     await this.call(version ? 'PUT' : 'POST', this.fileUrl(), {
-      branch: this.branch, commit_message: MESSAGE, encoding: 'base64', content: toBase64(bytes),
+      branch: await this.defaultBranch(), commit_message: MESSAGE, encoding: 'base64', content: toBase64(bytes),
       ...(version && { last_commit_id: version }),
     });
   }

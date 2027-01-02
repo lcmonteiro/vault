@@ -49,6 +49,18 @@ for (const [type, [repo, file, ref]] of Object.entries(API)) {
     await assert.rejects(b.host.write(BYTES, 'v0'), kind('conflict'));
   });
 
+  test(`${type}: downloads and removes`, async () => {
+    const raw = { github: `${repo}${file}`, gitea: `${repo}/raw/vault.share`, gitlab: `${repo}${file}/raw?ref=HEAD` }[type];
+    const a = host(type, { [`GET ${raw}`]: [200, 'bytes'], [`GET ${repo}`]: [200, { default_branch: 'trunk' }] });
+    assert.equal(new TextDecoder().decode(await a.host.download()), '"bytes"');
+    await a.host.remove(); // not there: nothing to do
+    const b = host(type, { [`GET ${repo}${file}${ref}`]: [200, { sha: 'v1' }], [`GET ${repo}`]: [200, { default_branch: 'trunk' }], [`DELETE ${repo}${file}`]: [200, {}] });
+    await b.host.remove();
+    const last = b.calls.at(-1);
+    assert.equal(last.method, 'DELETE');
+    assert.equal(type === 'gitlab' ? last.body.branch : last.body.sha, type === 'gitlab' ? 'trunk' : 'v1');
+  });
+
   test(`${type}: refuses public repositories`, async () => {
     const pub = host(type, { [`GET ${repo}`]: [200, { private: false, visibility: 'public' }] });
     await assert.rejects(pub.host.check(), kind('public'));
